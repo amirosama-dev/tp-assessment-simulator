@@ -1,0 +1,1117 @@
+/* ============================================================================
+   TELEPERFORMANCE-STYLE ASSESSMENT SIMULATOR — MAIN ENGINE (100% CLEAN ENGLISH)
+   Amir Interview Podcast (@AmirInterviewPodcast)
+   ============================================================================ */
+
+(function () {
+  "use strict";
+
+  const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwh_DKtkw5Hi8ngRBL4ZDx6wEkUO3nrKK9sMpAIUKxkxN7LTkRNq1SdMV6PVfnJyvZ2/exec";
+  const PUBLIC_SIMULATOR_URL = "https://amirosama-dev.github.io/tp-assessment-simulator/";
+
+  const WEIGHTS = {
+    conversation: 25,
+    clozeRepeat: 25,
+    openSpeaking: 25,
+    emailTyping: 25,
+  };
+
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
+  function safeGet(k, fallback) {
+    try {
+      const v = window.localStorage.getItem(k);
+      return v ? JSON.parse(v) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+  function safeSet(k, v) {
+    try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (_) {}
+  }
+
+  const state = {
+    candidate: { name: "", email: "", phone: "" },
+    formKey: "A",
+    form: null,
+    micCalibrated: false,
+    micStream: null,
+    audioCtx: null,
+    analyser: null,
+    meterRaf: null,
+    examStartMs: 0,
+    examTimerId: null,
+    itemTimerId: null,
+    activeAudio: null,
+    voiceSession: null,
+
+    sectionIdx: 0,
+    phase: "intro",
+    itemIdx: 0,
+    retryUsed: {},
+
+    convResults: [],
+    clozeResults: [],
+    openResults: [],
+    emailResult: null,
+    finalReport: null,
+  };
+
+  const SECTIONS = [
+    { key: "conversation", num: 1, title: "Section 1: Interactive Conversation", desc: "Listen to each line from the speaker and reply naturally aloud across 5 turns." },
+    { key: "clozeRepeat", num: 2, title: "Section 2: Fill Missing Word & Repeat", desc: "Each audio clip contains a tone replacing one missing word. Repeat the complete sentence aloud with the missing word filled in." },
+    { key: "openSpeaking", num: 3, title: "Section 3: Open Speaking", desc: "Respond aloud to two open topics within the time limit." },
+    { key: "emailTyping", num: 4, title: "Section 4: Email Writing & Typing Speed", desc: "Write a complete professional email within 4 minutes. Typing speed (target 30+ WPM) and email quality are both scored." },
+  ];
+
+  function $(id) { return document.getElementById(id); }
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function showScreen(id) {
+    document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+    $(id).classList.add("active");
+    $("topbar-meta").style.display = id === "screen-exam" ? "flex" : "none";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function escapeHtml(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function formatMMSS(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = String(Math.floor(s / 60)).padStart(2, "0");
+    const r = String(s % 60).padStart(2, "0");
+    return `${m}:${r}`;
+  }
+
+  function stopItemTimersAndAudio() {
+    if (state.itemTimerId) {
+      clearInterval(state.itemTimerId);
+      state.itemTimerId = null;
+    }
+    if (state.activeAudio) {
+      try { state.activeAudio.pause(); state.activeAudio.currentTime = 0; } catch (_) {}
+      state.activeAudio = null;
+    }
+    if (state.meterRaf) {
+      cancelAnimationFrame(state.meterRaf);
+      state.meterRaf = null;
+    }
+  }
+
+  function pickRandomForm(forceExclude) {
+    const all = ["A", "B", "C"];
+    const completed = safeGet("amir_tp_completed_forms_v1", []);
+    let pool = all.filter((f) => !completed.includes(f) && f !== forceExclude);
+    if (pool.length === 0) pool = all.filter((f) => f !== forceExclude);
+    const chosen = pool[Math.floor(Math.random() * pool.length)] || "A";
+    state.formKey = chosen;
+    state.form = window.TP_FORMS[chosen];
+    updateCompletedNote();
+  }
+
+  function updateCompletedNote() {
+    const completed = safeGet("amir_tp_completed_forms_v1", []);
+    const note = $("completed-forms-note");
+    if (!note) return;
+    if (completed.length === 0) {
+      note.textContent = "Random assignment: Form A, B, or C";
+    } else if (completed.length < 3) {
+      note.textContent = `Completed: ${completed.map((x) => "Form " + x).join(", ")} • Unseen form will be assigned`;
+    } else {
+      note.textContent = "All 3 forms completed • Retake any form anytime";
+    }
+  }
+
+  function checkBrowserCompatibility() {
+    const ua = navigator.userAgent || "";
+    const isInApp = /(FBAN|FBAV|Instagram|WhatsApp|Line|Snapchat)/i.test(ua);
+    const box = $("browser-warning");
+    if (!SpeechRec || isInApp) {
+      box.style.display = "block";
+      box.innerHTML = isInApp
+        ? "<b>Browser Required:</b> In-app browsers block microphone access. Open this link directly in <b>Chrome</b> or <b>Safari</b>."
+        : "<b>Unsupported Browser:</b> Voice scoring requires <b>Google Chrome</b>, <b>Microsoft Edge</b>, or <b>Safari</b>.";
+    } else {
+      box.style.display = "none";
+    }
+  }
+
+  async function ensureMicStream() {
+    if (state.micStream && state.micStream.active) return state.micStream;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    state.micStream = stream;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      state.audioCtx = new AudioCtx();
+      const src = state.audioCtx.createMediaStreamSource(stream);
+      state.analyser = state.audioCtx.createAnalyser();
+      state.analyser.fftSize = 256;
+      src.connect(state.analyser);
+    }
+    return stream;
+  }
+
+  function startVolumeMeter(barId, onFrame) {
+    if (state.meterRaf) cancelAnimationFrame(state.meterRaf);
+    const bar = $(barId);
+    if (!state.analyser || !bar) return;
+    const data = new Uint8Array(state.analyser.frequencyBinCount);
+    const tick = () => {
+      state.analyser.getByteTimeDomainData(data);
+      let sumSq = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / data.length);
+      const pct = Math.min(100, Math.max(3, Math.round(rms * 380)));
+      bar.style.width = pct + "%";
+      if (onFrame) onFrame(rms);
+      state.meterRaf = requestAnimationFrame(tick);
+    };
+    state.meterRaf = requestAnimationFrame(tick);
+  }
+
+  function createVoiceSession(opts) {
+    const { targetText, onLiveUpdate, meterBarId } = opts || {};
+    let active = false;
+    let startTs = 0;
+    let committedSegments = [];
+    let currentRunFinals = {};
+    let latestInterim = "";
+    let confValues = [];
+    let totalFrames = 0;
+    let voicedFrames = 0;
+    let rec = null;
+
+    function allFinals() {
+      const keys = Object.keys(currentRunFinals).map(Number).sort((a, b) => a - b);
+      return committedSegments.concat(keys.map((k) => currentRunFinals[k]));
+    }
+
+    function buildBestTranscript() {
+      const parts = allFinals().map((alts) => {
+        if (!targetText || alts.length <= 1) return alts[0].transcript;
+        let best = alts[0].transcript;
+        let bestHits = -1;
+        const targetSet = new Set(window.TpGrader.tokenize(targetText));
+        alts.forEach((a) => {
+          const toks = window.TpGrader.tokenize(a.transcript);
+          const hits = toks.filter((w) => targetSet.has(w)).length;
+          if (hits > bestHits) { bestHits = hits; best = a.transcript; }
+        });
+        return best;
+      });
+      if (latestInterim.trim()) parts.push(latestInterim.trim());
+      return parts.join(" ").replace(/\s+/g, " ").trim();
+    }
+
+    function spawnRec() {
+      if (!SpeechRec) return null;
+      const r = new SpeechRec();
+      r.lang = "en-US";
+      r.continuous = true;
+      r.interimResults = true;
+      r.maxAlternatives = 3;
+
+      r.onresult = (ev) => {
+        let interim = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          if (res.isFinal) {
+            if (!currentRunFinals[i]) {
+              const alts = [];
+              for (let a = 0; a < res.length; a++) {
+                alts.push({
+                  transcript: res[a].transcript || "",
+                  confidence: typeof res[a].confidence === "number" ? res[a].confidence : 0.88,
+                });
+              }
+              if (alts.length > 0) {
+                currentRunFinals[i] = alts;
+                if (alts[0].confidence > 0) confValues.push(alts[0].confidence);
+              }
+            }
+          } else {
+            interim += (res[0] ? res[0].transcript : "") + " ";
+          }
+        }
+        latestInterim = interim.trim();
+        if (onLiveUpdate) onLiveUpdate(buildBestTranscript());
+      };
+
+      r.onerror = (ev) => {
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+          active = false;
+          showToast("Microphone permission blocked.");
+        }
+      };
+
+      r.onend = () => {
+        const keys = Object.keys(currentRunFinals).map(Number).sort((a, b) => a - b);
+        keys.forEach((k) => committedSegments.push(currentRunFinals[k]));
+        currentRunFinals = {};
+        if (active) {
+          try { r.start(); } catch (_) {}
+        }
+      };
+      return r;
+    }
+
+    return {
+      async start() {
+        await ensureMicStream();
+        active = true;
+        startTs = Date.now();
+        committedSegments = [];
+        currentRunFinals = {};
+        latestInterim = "";
+        confValues = [];
+        totalFrames = 0;
+        voicedFrames = 0;
+
+        if (meterBarId) {
+          startVolumeMeter(meterBarId, (rms) => {
+            totalFrames++;
+            if (rms > 0.018) voicedFrames++;
+          });
+        }
+        rec = spawnRec();
+        if (rec) { try { rec.start(); } catch (_) {} }
+      },
+      async stopAndFlush() {
+        active = false;
+        if (state.meterRaf) { cancelAnimationFrame(state.meterRaf); state.meterRaf = null; }
+        if (rec) { try { rec.stop(); } catch (_) {} }
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        const durationSec = Math.max(0.5, (Date.now() - startTs) / 1000);
+        const transcript = buildBestTranscript();
+        const avgConfidence = confValues.length
+          ? confValues.reduce((a, b) => a + b, 0) / confValues.length
+          : 0.87;
+        const voicedRatio = totalFrames > 0 ? voicedFrames / totalFrames : 0.6;
+        return { transcript, avgConfidence, durationSec, voicedRatio };
+      },
+      isActive() { return active; },
+    };
+  }
+
+  // ---------------- SCREEN 1: REGISTRATION ----------------
+  $("entry-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = $("cand-name").value.trim();
+    const email = $("cand-email").value.trim();
+    const phone = $("cand-phone").value.trim();
+    if (!name || name.length < 2) { showToast("Please enter your full name."); return; }
+    if (!email || !email.includes("@") || !email.includes(".")) { showToast("Please enter a valid email address."); return; }
+    if (!phone || phone.replace(/\D/g, "").length < 8) { showToast("Please enter a valid phone number."); return; }
+    state.candidate = { name, email, phone };
+    pickRandomForm(null);
+    $("assigned-form-label").textContent = state.form.label;
+    $("hud-form").textContent = state.form.code;
+    showScreen("screen-mic");
+  });
+
+  // ---------------- SCREEN 2: AUDIO & MIC CHECK ----------------
+  $("btn-back-entry").addEventListener("click", () => {
+    if (state.voiceSession && state.voiceSession.isActive()) state.voiceSession.stopAndFlush();
+    showScreen("screen-entry");
+  });
+
+  $("btn-test-speaker").addEventListener("click", () => {
+    const sampleUrl = state.form ? state.form.clozeRepeat[0].audio : "audio/cl_a1.mp3";
+    stopItemTimersAndAudio();
+    const a = new Audio(sampleUrl);
+    state.activeAudio = a;
+    $("speaker-status").textContent = "Playing...";
+    a.onended = () => { $("speaker-status").textContent = "Audio OK"; };
+    a.onerror = () => { $("speaker-status").textContent = "Playback error"; };
+    a.play().catch(() => { $("speaker-status").textContent = "Tap again"; });
+  });
+
+  let micTestSession = null;
+  let micTestTimeout = null;
+
+  $("btn-test-mic").addEventListener("click", async () => {
+    if (!SpeechRec) { showToast("Open this page in Chrome, Edge, or Safari for voice evaluation."); return; }
+    $("btn-test-mic").style.display = "none";
+    $("btn-stop-mic-test").style.display = "inline-flex";
+    const out = $("mic-test-output");
+    out.style.display = "block";
+    out.textContent = "Listening...";
+
+    try {
+      micTestSession = createVoiceSession({
+        targetText: "Hello my name is ready to start the English assessment",
+        meterBarId: "mic-test-meter",
+        onLiveUpdate: (txt) => { out.innerHTML = `<b>Heard:</b> "${escapeHtml(txt)}"`; },
+      });
+      await micTestSession.start();
+      clearTimeout(micTestTimeout);
+      micTestTimeout = setTimeout(() => finishMicTest(), 7000);
+    } catch (_) {
+      $("btn-test-mic").style.display = "inline-flex";
+      $("btn-stop-mic-test").style.display = "none";
+      out.textContent = "Microphone access denied. Enable mic permission in browser settings.";
+    }
+  });
+
+  $("btn-stop-mic-test").addEventListener("click", () => finishMicTest());
+
+  async function finishMicTest() {
+    clearTimeout(micTestTimeout);
+    if (!micTestSession) return;
+    const sess = micTestSession;
+    micTestSession = null;
+    $("btn-stop-mic-test").disabled = true;
+    const res = await sess.stopAndFlush();
+    $("btn-stop-mic-test").disabled = false;
+    $("btn-stop-mic-test").style.display = "none";
+    $("btn-test-mic").style.display = "inline-flex";
+
+    const out = $("mic-test-output");
+    if (window.TpGrader.tokenize(res.transcript).length >= 3) {
+      state.micCalibrated = true;
+      $("btn-begin-exam").disabled = false;
+      out.innerHTML = `✅ <b>Microphone ready.</b> Captured: <i>"${escapeHtml(res.transcript)}"</i>`;
+    } else {
+      out.innerHTML = `⚠️ <b>No clear speech detected.</b> Speak closer to your microphone and try again.`;
+    }
+  }
+
+  $("btn-begin-exam").addEventListener("click", () => startNewExamSession());
+
+  // ---------------- EXAM ENGINE ----------------
+  function startNewExamSession() {
+    stopItemTimersAndAudio();
+    state.sectionIdx = 0;
+    state.phase = "intro";
+    state.itemIdx = 0;
+    state.retryUsed = {};
+    state.convResults = [];
+    state.clozeResults = [];
+    state.openResults = [];
+    state.emailResult = null;
+    state.finalReport = null;
+
+    state.examStartMs = Date.now();
+    clearInterval(state.examTimerId);
+    const budgetSec = 20 * 60;
+    state.examTimerId = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - state.examStartMs) / 1000);
+      const left = budgetSec - elapsed;
+      const el = $("hud-timer");
+      if (left >= 0) {
+        el.textContent = "⏱ " + formatMMSS(left);
+        el.classList.toggle("warn", left <= 180);
+      } else {
+        el.textContent = "⏱ +" + formatMMSS(Math.abs(left));
+        el.classList.add("warn");
+      }
+    }, 1000);
+
+    showScreen("screen-exam");
+    renderCurrentStage();
+  }
+
+  function updateExamProgress() {
+    const sec = SECTIONS[state.sectionIdx];
+    $("hud-section").textContent = `Section ${sec.num}/4`;
+    $("exam-step-label").textContent = sec.title;
+    const pct = Math.min(99, Math.round((state.sectionIdx / SECTIONS.length) * 100));
+    $("exam-progress-pct").textContent = `${pct}%`;
+    $("exam-progress-fill").style.width = `${pct}%`;
+  }
+
+  function renderCurrentStage() {
+    stopItemTimersAndAudio();
+    updateExamProgress();
+    const sec = SECTIONS[state.sectionIdx];
+    if (state.phase === "intro") {
+      renderSectionIntro(sec);
+      return;
+    }
+    if (sec.key === "conversation") renderConversationTurn();
+    else if (sec.key === "clozeRepeat") renderClozeItem();
+    else if (sec.key === "openSpeaking") renderOpenTopic();
+    else if (sec.key === "emailTyping") renderEmailTask();
+  }
+
+  function renderSectionIntro(sec) {
+    const icons = ["💬", "🔔", "🎙️", "⌨️"];
+    const counts = [
+      "5 Interactive Turns • 25 Points",
+      "8 Audio Cloze Clips • 25 Points",
+      "2 Open Topics • 25 Points",
+      "4-Min Email + 30+ WPM • 25 Points",
+    ];
+    const extraLine = sec.key === "conversation"
+      ? `<div class="prompt-card" style="text-align:left; max-width:600px; margin:12px auto;"><b>Scenario:</b> ${escapeHtml(state.form.conversation.title)}<br/><span class="muted">${escapeHtml(state.form.conversation.scenario)}</span></div>`
+      : "";
+    $("exam-stage").innerHTML = `
+      <div class="section-intro">
+        <div class="big-icon">${icons[state.sectionIdx]}</div>
+        <div class="eyebrow">${counts[state.sectionIdx]}</div>
+        <h2>${sec.title}</h2>
+        <p class="muted" style="font-size:1rem; max-width:560px; margin:8px auto 16px;">${sec.desc}</p>
+        ${extraLine}
+        <button class="btn btn-primary btn-lg" id="btn-start-sec">Begin Section →</button>
+      </div>
+    `;
+    $("btn-start-sec").addEventListener("click", () => {
+      state.phase = "item";
+      state.itemIdx = 0;
+      renderCurrentStage();
+    });
+  }
+
+  function advanceSection() {
+    if (state.sectionIdx + 1 < SECTIONS.length) {
+      state.sectionIdx++;
+      state.phase = "intro";
+      state.itemIdx = 0;
+      renderCurrentStage();
+    } else {
+      finalizeAndScoreAll();
+    }
+  }
+
+  // ---------------- SECTION 1: INTERACTIVE CONVERSATION (5 LIVE TURNS) ----------------
+  function renderConversationTurn() {
+    const conv = state.form.conversation;
+    const turn = conv.turns[state.itemIdx];
+    const retryKey = "cv_" + state.itemIdx;
+    let played = false;
+    let sess = null;
+    let secs = 22;
+
+    const historyHtml = state.convResults.map((r, idx) => `
+      <div class="bubble bubble-caller"><b>${escapeHtml(conv.turns[idx].speaker)}:</b> ${escapeHtml(conv.turns[idx].text)}</div>
+      <div class="bubble bubble-you"><b>You:</b> ${escapeHtml(r.transcript || "(No speech)")}</div>
+    `).join("");
+
+    $("exam-stage").innerHTML = `
+      <div class="btn-row space-between">
+        <span class="eyebrow">Interactive Conversation • Turn ${state.itemIdx + 1} / ${conv.turns.length}</span>
+        <span class="timer-badge-lg" id="cv-timer">22s</span>
+      </div>
+      <h3>${escapeHtml(conv.title)}</h3>
+
+      ${historyHtml ? `<div class="chat-log">${historyHtml}</div>` : ""}
+
+      <div class="prompt-card" style="text-align:center;">
+        <button class="btn btn-primary btn-lg" id="btn-cv-play">🔊 Listen to ${escapeHtml(turn.speaker)} (Turn ${state.itemIdx + 1})</button>
+        <div id="cv-status" style="margin-top:14px; min-height:28px;"></div>
+      </div>
+
+      <div class="meter-wrap"><div class="meter-bar" id="cv-meter"></div></div>
+
+      <div class="btn-row space-between">
+        <button class="btn btn-secondary" id="btn-cv-retry" style="display:none;">🎙️ Retry Turn</button>
+        <button class="btn btn-success btn-lg" id="btn-cv-submit" style="display:none;">Submit Reply →</button>
+      </div>
+    `;
+
+    $("btn-cv-play").addEventListener("click", () => {
+      if (played) return;
+      played = true;
+      $("btn-cv-play").disabled = true;
+      $("btn-cv-play").textContent = `🔊 ${turn.speaker} speaking...`;
+      const a = new Audio(turn.audio);
+      state.activeAudio = a;
+      a.onended = () => {
+        $("btn-cv-play").textContent = `✔ Turn ${state.itemIdx + 1} Played`;
+        $("cv-status").innerHTML = `<span class="pill">Get ready to reply...</span>`;
+        setTimeout(() => {
+          if (state.sectionIdx === 0 && state.phase === "item" && state.itemIdx === conv.turns.indexOf(turn)) {
+            startTurnRec();
+          }
+        }, 900);
+      };
+      a.onerror = () => {
+        played = false;
+        $("btn-cv-play").disabled = false;
+        $("btn-cv-play").textContent = `🔊 Listen to ${turn.speaker}`;
+      };
+      a.play().catch(() => {
+        played = false;
+        $("btn-cv-play").disabled = false;
+      });
+    });
+
+    $("btn-cv-retry").addEventListener("click", () => startTurnRec());
+    $("btn-cv-submit").addEventListener("click", () => submitTurn());
+
+    async function startTurnRec() {
+      $("btn-cv-retry").style.display = "none";
+      $("btn-cv-submit").style.display = "inline-flex";
+      $("cv-status").innerHTML = `<span class="rec-banner"><span class="rec-dot"></span> Recording your reply...</span>`;
+
+      secs = 22;
+      $("cv-timer").textContent = "22s";
+      sess = createVoiceSession({ meterBarId: "cv-meter" });
+      state.voiceSession = sess;
+      await sess.start();
+
+      state.itemTimerId = setInterval(() => {
+        secs--;
+        $("cv-timer").textContent = `${Math.max(0, secs)}s`;
+        if (secs <= 0) submitTurn();
+      }, 1000);
+    }
+
+    async function submitTurn() {
+      stopItemTimersAndAudio();
+      if (!sess) return;
+      const activeSess = sess;
+      sess = null;
+      $("btn-cv-submit").disabled = true;
+      $("cv-status").innerHTML = `<span class="muted">Processing...</span>`;
+
+      const raw = await activeSess.stopAndFlush();
+      if (window.TpGrader.tokenize(raw.transcript).length === 0 && !state.retryUsed[retryKey]) {
+        state.retryUsed[retryKey] = true;
+        $("cv-status").innerHTML = `<div class="alert-box warn">No speech detected. Retry your reply.</div>`;
+        $("btn-cv-submit").disabled = false;
+        $("btn-cv-submit").style.display = "none";
+        $("btn-cv-retry").style.display = "inline-flex";
+        return;
+      }
+
+      const graded = window.TpGrader.gradeConversationTurn(turn, raw.transcript, raw.avgConfidence, raw.durationSec);
+      state.convResults[state.itemIdx] = { turnText: turn.text, speaker: turn.speaker, ...graded };
+
+      if (state.itemIdx + 1 < conv.turns.length) {
+        state.itemIdx++;
+        renderConversationTurn();
+      } else {
+        advanceSection();
+      }
+    }
+  }
+
+  // ---------------- SECTION 2: AUDIO CLOZE [BEEP] FILL & REPEAT ----------------
+  function renderClozeItem() {
+    const list = state.form.clozeRepeat;
+    const item = list[state.itemIdx];
+    const retryKey = "cl_" + state.itemIdx;
+    let played = false;
+    let sess = null;
+    let secs = 18;
+
+    $("exam-stage").innerHTML = `
+      <div class="btn-row space-between">
+        <span class="eyebrow">Fill Missing Word &amp; Repeat • ${state.itemIdx + 1} / ${list.length}</span>
+        <span class="timer-badge-lg" id="cl-timer">18s</span>
+      </div>
+
+      <div class="prompt-card" style="text-align:center;">
+        <button class="btn btn-primary btn-lg" id="btn-cl-play">🔔 Play Sentence with Missing Word (1 Play)</button>
+        <div id="cl-status" style="margin-top:14px; min-height:28px;"></div>
+      </div>
+
+      <div class="meter-wrap"><div class="meter-bar" id="cl-meter"></div></div>
+
+      <div class="btn-row space-between">
+        <button class="btn btn-secondary" id="btn-cl-retry" style="display:none;">🎙️ Retry Recording</button>
+        <button class="btn btn-success btn-lg" id="btn-cl-submit" style="display:none;">Submit &amp; Next →</button>
+      </div>
+    `;
+
+    $("btn-cl-play").addEventListener("click", () => {
+      if (played) return;
+      played = true;
+      $("btn-cl-play").disabled = true;
+      $("btn-cl-play").textContent = "🔊 Playing...";
+      const a = new Audio(item.audio);
+      state.activeAudio = a;
+      a.onended = () => {
+        $("btn-cl-play").textContent = "✔ Played";
+        $("cl-status").innerHTML = `<span class="pill">Get ready to repeat with the missing word...</span>`;
+        setTimeout(() => {
+          if (state.sectionIdx === 1 && state.phase === "item" && state.itemIdx === list.indexOf(item)) {
+            startClozeRec();
+          }
+        }, 900);
+      };
+      a.onerror = () => {
+        played = false;
+        $("btn-cl-play").disabled = false;
+        $("btn-cl-play").textContent = "🔔 Play Sentence with Missing Word (1 Play)";
+      };
+      a.play().catch(() => {
+        played = false;
+        $("btn-cl-play").disabled = false;
+      });
+    });
+
+    $("btn-cl-retry").addEventListener("click", () => startClozeRec());
+    $("btn-cl-submit").addEventListener("click", () => submitCloze());
+
+    async function startClozeRec() {
+      $("btn-cl-retry").style.display = "none";
+      $("btn-cl-submit").style.display = "inline-flex";
+      $("cl-status").innerHTML = `<span class="rec-banner"><span class="rec-dot"></span> Recording — Repeat the full sentence now</span>`;
+
+      secs = 18;
+      $("cl-timer").textContent = "18s";
+      sess = createVoiceSession({ targetText: item.fullText, meterBarId: "cl-meter" });
+      state.voiceSession = sess;
+      await sess.start();
+
+      state.itemTimerId = setInterval(() => {
+        secs--;
+        $("cl-timer").textContent = `${Math.max(0, secs)}s`;
+        if (secs <= 0) submitCloze();
+      }, 1000);
+    }
+
+    async function submitCloze() {
+      stopItemTimersAndAudio();
+      if (!sess) return;
+      const activeSess = sess;
+      sess = null;
+      $("btn-cl-submit").disabled = true;
+      $("cl-status").innerHTML = `<span class="muted">Processing...</span>`;
+
+      const raw = await activeSess.stopAndFlush();
+      if (window.TpGrader.tokenize(raw.transcript).length === 0 && !state.retryUsed[retryKey]) {
+        state.retryUsed[retryKey] = true;
+        $("cl-status").innerHTML = `<div class="alert-box warn">No speech detected. Retry recording.</div>`;
+        $("btn-cl-submit").disabled = false;
+        $("btn-cl-submit").style.display = "none";
+        $("btn-cl-retry").style.display = "inline-flex";
+        return;
+      }
+
+      const graded = window.TpGrader.gradeClozeRepeat(item, raw.transcript, raw.avgConfidence, raw.durationSec);
+      state.clozeResults[state.itemIdx] = { id: item.id, fullText: item.fullText, ...graded };
+
+      if (state.itemIdx + 1 < list.length) {
+        state.itemIdx++;
+        renderClozeItem();
+      } else {
+        advanceSection();
+      }
+    }
+  }
+
+  // ---------------- SECTION 3: 2 OPEN SPEAKING TOPICS ----------------
+  function renderOpenTopic() {
+    const list = state.form.openSpeaking;
+    const task = list[state.itemIdx];
+    const retryKey = "op_" + state.itemIdx;
+    let prepLeft = task.prepSeconds || 20;
+    let speakLeft = task.speakSeconds || 65;
+    let elapsed = 0;
+    let sess = null;
+
+    $("exam-stage").innerHTML = `
+      <div class="btn-row space-between">
+        <span class="eyebrow">Open Speaking • Topic ${state.itemIdx + 1} / ${list.length}</span>
+        <span class="timer-badge-lg" id="op-timer">Prep: ${prepLeft}s</span>
+      </div>
+
+      <div class="prompt-card">
+        <div style="font-size:1.08rem; font-weight:700; color:#fff; line-height:1.7;">${escapeHtml(task.prompt)}</div>
+      </div>
+
+      <div class="meter-wrap"><div class="meter-bar" id="op-meter"></div></div>
+      <div id="op-status" style="min-height:32px; margin-bottom:12px;">
+        <span class="pill">Preparation Time</span>
+      </div>
+
+      <div class="btn-row space-between">
+        <button class="btn btn-primary btn-lg" id="btn-op-start">🎙️ Start Speaking</button>
+        <button class="btn btn-success btn-lg" id="btn-op-finish" style="display:none;" disabled>Finish (min 15s)</button>
+      </div>
+    `;
+
+    state.itemTimerId = setInterval(() => {
+      prepLeft--;
+      $("op-timer").textContent = `Prep: ${Math.max(0, prepLeft)}s`;
+      if (prepLeft <= 0) beginSpeaking();
+    }, 1000);
+
+    $("btn-op-start").addEventListener("click", () => beginSpeaking());
+    $("btn-op-finish").addEventListener("click", () => finishSpeaking());
+
+    async function beginSpeaking() {
+      stopItemTimersAndAudio();
+      $("btn-op-start").style.display = "none";
+      $("btn-op-finish").style.display = "inline-flex";
+      $("btn-op-finish").disabled = true;
+      elapsed = 0;
+      speakLeft = task.speakSeconds || 65;
+      $("op-timer").textContent = `Speak: ${speakLeft}s`;
+      $("op-status").innerHTML = `<span class="rec-banner"><span class="rec-dot"></span> Recording...</span>`;
+
+      sess = createVoiceSession({
+        meterBarId: "op-meter",
+        onLiveUpdate: (txt) => {
+          const cnt = window.TpGrader.tokenize(txt).length;
+          $("op-status").innerHTML = `<span class="rec-banner"><span class="rec-dot"></span> Recording • ${cnt} words</span>`;
+        },
+      });
+      state.voiceSession = sess;
+      await sess.start();
+
+      state.itemTimerId = setInterval(() => {
+        elapsed++;
+        speakLeft--;
+        $("op-timer").textContent = `Speak: ${Math.max(0, speakLeft)}s`;
+        if (elapsed >= 15) {
+          $("btn-op-finish").disabled = false;
+          $("btn-op-finish").textContent = "Finish & Submit →";
+        }
+        if (speakLeft <= 0) finishSpeaking();
+      }, 1000);
+    }
+
+    async function finishSpeaking() {
+      stopItemTimersAndAudio();
+      if (!sess) return;
+      const activeSess = sess;
+      sess = null;
+      $("btn-op-finish").disabled = true;
+      $("op-status").innerHTML = `<span class="muted">Scoring response...</span>`;
+
+      const raw = await activeSess.stopAndFlush();
+      if (window.TpGrader.tokenize(raw.transcript).length < 4 && !state.retryUsed[retryKey]) {
+        state.retryUsed[retryKey] = true;
+        $("op-status").innerHTML = `<div class="alert-box warn">No speech detected. Retry recording.</div>`;
+        $("btn-op-finish").style.display = "none";
+        $("btn-op-start").style.display = "inline-flex";
+        $("btn-op-start").textContent = "🎙️ Retry Speaking";
+        return;
+      }
+
+      const graded = window.TpGrader.gradeOpenSpeaking(task, raw.transcript, raw.avgConfidence, raw.durationSec, raw.voicedRatio);
+      state.openResults[state.itemIdx] = { id: task.id, title: task.title, prompt: task.prompt, ...graded };
+
+      if (state.itemIdx + 1 < list.length) {
+        state.itemIdx++;
+        renderOpenTopic();
+      } else {
+        advanceSection();
+      }
+    }
+  }
+
+  // ---------------- SECTION 4: TIMED EMAIL WRITING + LIVE 30+ WPM ----------------
+  function renderEmailTask() {
+    const task = state.form.emailTask;
+    let timeLeft = task.durationSec || 240;
+    let firstKeyMs = 0;
+    let pasteAttempts = 0;
+
+    $("exam-stage").innerHTML = `
+      <div class="btn-row space-between">
+        <span class="eyebrow">Email Writing &amp; Typing Speed • Target ${task.targetWpm}+ WPM</span>
+        <span class="timer-badge-lg" id="em-timer">${formatMMSS(timeLeft)}</span>
+      </div>
+
+      <div class="prompt-card">
+        <h3 style="margin-bottom:6px;">${escapeHtml(task.title)}</h3>
+        <div style="font-size:1rem; color:#e2e8f0; line-height:1.68;">${escapeHtml(task.prompt)}</div>
+      </div>
+
+      <div class="wpm-strip">
+        <div class="wpm-metric" id="wpm-box">Live Speed: <span id="em-wpm">0 WPM</span></div>
+        <div class="wpm-metric">Words: <span id="em-words">0</span></div>
+        <div class="muted">Target: ${task.targetWpm}+ WPM • Manual typing only</div>
+      </div>
+
+      <textarea id="em-input" class="email-area" placeholder="Type your email here..." spellcheck="false" autocomplete="off"></textarea>
+
+      <div class="btn-row space-between" style="margin-top:14px;">
+        <span class="muted" id="em-status">Typing timer starts on your first keystroke.</span>
+        <button class="btn btn-success btn-lg" id="btn-em-submit">Submit Assessment →</button>
+      </div>
+    `;
+
+    const ta = $("em-input");
+    const blockPaste = (e) => {
+      e.preventDefault();
+      pasteAttempts++;
+      showToast("Copy/paste is disabled during the typing assessment.");
+    };
+    ta.addEventListener("paste", blockPaste);
+    ta.addEventListener("drop", blockPaste);
+
+    function refreshLiveWpm() {
+      const txt = ta.value.trim();
+      const words = txt ? txt.split(/\s+/).filter(Boolean).length : 0;
+      $("em-words").textContent = String(words);
+      if (firstKeyMs > 0 && words > 0) {
+        const mins = Math.max(0.12, (Date.now() - firstKeyMs) / 60000);
+        const wpm = Math.round(words / mins);
+        $("em-wpm").textContent = `${wpm} WPM`;
+        $("wpm-box").classList.toggle("pass", wpm >= task.targetWpm);
+      }
+    }
+
+    ta.addEventListener("input", () => {
+      if (!firstKeyMs && ta.value.trim().length > 0) {
+        firstKeyMs = Date.now();
+        $("em-status").textContent = "Typing active...";
+      }
+      refreshLiveWpm();
+    });
+
+    state.itemTimerId = setInterval(() => {
+      timeLeft--;
+      $("em-timer").textContent = formatMMSS(timeLeft);
+      refreshLiveWpm();
+      if (timeLeft <= 0) submitEmail();
+    }, 1000);
+
+    $("btn-em-submit").addEventListener("click", () => {
+      const words = ta.value.trim() ? ta.value.trim().split(/\s+/).filter(Boolean).length : 0;
+      if (words < 20 && timeLeft > 10) {
+        showToast("Please write a complete email before submitting.");
+        return;
+      }
+      submitEmail();
+    });
+
+    function submitEmail() {
+      stopItemTimersAndAudio();
+      const activeSec = firstKeyMs ? Math.max(10, (Date.now() - firstKeyMs) / 1000) : 60;
+      state.emailResult = window.TpGrader.gradeEmailAndTyping(task, ta.value, activeSec, pasteAttempts);
+      advanceSection();
+    }
+  }
+
+  // ---------------- FINAL SCORING ----------------
+  function finalizeAndScoreAll() {
+    stopItemTimersAndAudio();
+    clearInterval(state.examTimerId);
+
+    const convAvg = state.convResults.length
+      ? state.convResults.reduce((s, r) => s + r.score, 0) / state.convResults.length
+      : 0;
+    const convPts = Math.round((convAvg / 100) * WEIGHTS.conversation * 10) / 10;
+
+    const clAvg = state.clozeResults.length
+      ? state.clozeResults.reduce((s, r) => s + r.score, 0) / state.clozeResults.length
+      : 0;
+    const clPts = Math.round((clAvg / 100) * WEIGHTS.clozeRepeat * 10) / 10;
+
+    const opAvg = state.openResults.length
+      ? state.openResults.reduce((s, r) => s + r.score, 0) / state.openResults.length
+      : 0;
+    const opPts = Math.round((opAvg / 100) * WEIGHTS.openSpeaking * 10) / 10;
+
+    const emScore = state.emailResult ? state.emailResult.score : 0;
+    const emPts = Math.round((emScore / 100) * WEIGHTS.emailTyping * 10) / 10;
+
+    const total = Math.min(100, Math.round(convPts + clPts + opPts + emPts));
+
+    let cefr, title, verdictClass, verdictText, summaryEn;
+    if (total >= 88) {
+      cefr = "C1"; title = "Advanced"; verdictClass = "verdict-pass"; verdictText = "PASS — C1";
+      summaryEn = "Strong interactive fluency, audio recall, and email typing speed above B2 requirements.";
+    } else if (total >= 75) {
+      cefr = "B2"; title = "Upper-Intermediate"; verdictClass = "verdict-pass"; verdictText = "PASS — B2";
+      summaryEn = "Meets standard B2 TP-style speaking and email writing requirements.";
+    } else if (total >= 64) {
+      cefr = "B1+"; title = "High Intermediate"; verdictClass = "verdict-mid"; verdictText = "BORDERLINE";
+      summaryEn = "Close to B2 threshold. Review lower-scoring sections and WPM below.";
+    } else if (total >= 50) {
+      cefr = "B1"; title = "Intermediate"; verdictClass = "verdict-fail"; verdictText = "BELOW B2";
+      summaryEn = "Below B2 pass threshold. Review detailed turn, cloze, and typing breakdown below.";
+    } else {
+      cefr = "A2"; title = "Elementary"; verdictClass = "verdict-fail"; verdictText = "FOUNDATION";
+      summaryEn = "Below pass threshold. Check audio clarity and practice core communication tasks.";
+    }
+
+    const wpmLabel = state.emailResult ? `${state.emailResult.wpm} WPM` : "0 WPM";
+    const sectionsSummary = [
+      { name: "1. Live Conversation", pts: convPts, max: WEIGHTS.conversation, pct: Math.round(convAvg) },
+      { name: "2. Fill Missing Word", pts: clPts, max: WEIGHTS.clozeRepeat, pct: Math.round(clAvg) },
+      { name: "3. Open Speaking", pts: opPts, max: WEIGHTS.openSpeaking, pct: Math.round(opAvg) },
+      { name: `4. Email (${wpmLabel})`, pts: emPts, max: WEIGHTS.emailTyping, pct: Math.round(emScore) },
+    ];
+
+    state.finalReport = { total, cefr, title, verdictClass, verdictText, summaryEn, sectionsSummary };
+
+    const completed = safeGet("amir_tp_completed_forms_v1", []);
+    if (!completed.includes(state.formKey)) {
+      completed.push(state.formKey);
+      safeSet("amir_tp_completed_forms_v1", completed);
+    }
+
+    renderResultsScreen();
+    syncToWebhook();
+  }
+
+  function renderResultsScreen() {
+    const r = state.finalReport;
+    const dateStr = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    $("res-meta-line").textContent = `${state.candidate.name} • ${state.form.code} • ${dateStr}`;
+    $("res-verdict-pill").textContent = r.verdictText;
+    $("res-verdict-pill").className = "verdict-pill " + r.verdictClass;
+    $("res-cefr").textContent = r.cefr;
+    $("res-total").textContent = r.total;
+    $("res-cefr-title").textContent = r.title;
+    $("res-summary-en").textContent = r.summaryEn;
+
+    $("res-section-bars").innerHTML = r.sectionsSummary.map((s) => `
+      <div class="sec-bar-item">
+        <div class="sec-bar-top">
+          <span>${s.name}</span>
+          <span style="color:var(--gold);">${s.pts} / ${s.max} (${s.pct}%)</span>
+        </div>
+        <div class="sec-bar-track"><div class="sec-bar-fill" style="width:${s.pct}%;"></div></div>
+      </div>
+    `).join("");
+
+    // Section 4 Email Audit
+    const em = state.emailResult;
+    $("diag-email").innerHTML = em ? `
+      <div class="audit-row">
+        <div><b>Typing Speed:</b> <span style="color:${em.passedWpm ? "#6ee7b7" : "#fda4af"}; font-weight:800;">${em.wpm} WPM</span> (Target ${em.targetWpm}+ WPM) • ${em.wordCount} words • Score: <b>${em.score}%</b></div>
+        <div class="heard-line">Speed ${em.breakdown.speed}% • Structure ${em.breakdown.structure}% • Content ${em.breakdown.content}% • Grammar ${em.breakdown.grammar}%</div>
+        ${em.issues.length ? `<div style="color:#fde68a; margin-top:6px;">Notes: ${em.issues.map(escapeHtml).join(" | ")}</div>` : `<div style="color:#6ee7b7; margin-top:6px;">Clean structure, speed, and grammar.</div>`}
+        <div class="heard-line" style="margin-top:8px; white-space:pre-wrap;">${escapeHtml(em.emailText)}</div>
+      </div>
+    ` : "";
+
+    // Section 1 Conversation Audit
+    $("diag-conv").innerHTML = state.convResults.map((c, idx) => `
+      <div class="audit-row">
+        <div style="display:flex; justify-content:space-between; gap:8px;">
+          <span><b>Turn ${idx + 1} (${escapeHtml(c.speaker)}):</b> ${escapeHtml(c.turnText)}</span>
+          <span style="color:var(--gold); font-weight:800; white-space:nowrap;">${c.score}%</span>
+        </div>
+        <div class="heard-line">Your reply: "${escapeHtml(c.transcript || "(none)")}"</div>
+        ${c.issues.length ? `<div style="color:#fde68a; margin-top:4px;">Notes: ${c.issues.map(escapeHtml).join(" | ")}</div>` : ""}
+      </div>
+    `).join("");
+
+    // Section 2 Cloze Repeat Audit
+    $("diag-cloze").innerHTML = state.clozeResults.map((item, idx) => {
+      const colored = item.wordReport.map((w) => {
+        const cls = (w.status === "matched" ? "w-ok" : w.status === "close" ? "w-close" : "w-miss") + (w.isBlank ? " w-blank" : "");
+        return `<span class="${cls}">${escapeHtml(w.word)}</span>`;
+      }).join(" ");
+      return `
+        <div class="audit-row">
+          <div style="display:flex; justify-content:space-between; gap:8px;">
+            <span><b>#${idx + 1}.</b> ${colored}</span>
+            <span style="color:var(--gold); font-weight:800; white-space:nowrap;">${item.score}%</span>
+          </div>
+          <div class="heard-line">Missing word: <b>${escapeHtml(item.missingWord)}</b> (${item.missingHit ? "Matched" : "Missed"}) • Captured: "${escapeHtml(item.rawTranscript || "(none)")}"</div>
+        </div>
+      `;
+    }).join("");
+
+    // Section 3 Open Speaking Audit
+    $("diag-open").innerHTML = state.openResults.map((f) => `
+      <div class="audit-row">
+        <div><b>${escapeHtml(f.title)}</b> — <span style="color:var(--gold); font-weight:800;">${f.score}%</span> (${f.wordCount} words • ${f.wpm} WPM • ${f.durationSec}s)</div>
+        <div class="heard-line">Flow ${f.breakdown.flow}% • Clarity ${f.breakdown.clarity}% • Organization ${f.breakdown.organization}% • Vocab ${f.breakdown.vocabulary}% • Grammar ${f.breakdown.grammar}%</div>
+        ${f.issues.length ? `<div style="color:#fde68a; margin-top:4px;">Notes: ${f.issues.map(escapeHtml).join(" | ")}</div>` : ""}
+        <div class="heard-line" style="margin-top:6px;"><i>Captured:</i> "${escapeHtml(f.transcript || "(none)")}"</div>
+      </div>
+    `).join("");
+
+    showScreen("screen-results");
+  }
+
+  async function syncToWebhook() {
+    const el = $("res-sync-status");
+    if (!APPS_SCRIPT_URL) {
+      el.textContent = "Use Print / Save PDF to keep a copy of your score report.";
+      return;
+    }
+    el.textContent = "Saving score report...";
+    const s = state.finalReport.sectionsSummary;
+    const weakest = s.slice().sort((a, b) => a.pct - b.pct)[0];
+    const allIssues = [
+      ...(state.emailResult ? state.emailResult.issues : []),
+      ...state.openResults.flatMap((o) => o.issues || []),
+    ];
+    const payload = {
+      name: state.candidate.name,
+      email: state.candidate.email,
+      phone: state.candidate.phone,
+      goal: `TP Simulator — ${state.form.code}`,
+      cefr: state.finalReport.cefr,
+      cefrTitle: `${state.finalReport.title} (${state.finalReport.verdictText})`,
+      totalScore: state.finalReport.total,
+      grammarScore: `Conv ${s[0].pct}%`,
+      listeningScore: `Cloze ${s[1].pct}%`,
+      vocabScore: `OpenSpeak ${s[2].pct}%`,
+      writingScore: `Email ${s[3].pct}% (${state.emailResult ? state.emailResult.wpm : 0} WPM)`,
+      weakestSkill: `${weakest.name} (${weakest.pct}%)`,
+      focusWarnings: 0,
+      pasteAttempts: state.emailResult ? (state.emailResult.pasteAttempts || 0) : 0,
+      writingIssues: allIssues,
+      roadmap: state.finalReport.summaryEn,
+      w1Text: state.emailResult ? state.emailResult.emailText : "",
+      w2Text: state.openResults.map((o) => o.transcript).join(" | "),
+    };
+    try {
+      await fetch(APPS_SCRIPT_URL, {
+        method: "POST",
+        mode: "no-cors",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
+      });
+      el.textContent = `Report saved and emailed to ${state.candidate.email}.`;
+    } catch (_) {
+      el.textContent = "Use Print / Save PDF to keep a copy of your score report.";
+    }
+  }
+
+  $("btn-try-next-form").addEventListener("click", () => {
+    const prev = state.formKey;
+    pickRandomForm(prev);
+    $("assigned-form-label").textContent = state.form.label;
+    $("hud-form").textContent = state.form.code;
+    startNewExamSession();
+  });
+
+  $("btn-copy-whatsapp").addEventListener("click", () => {
+    const r = state.finalReport;
+    const lines = r.sectionsSummary.map((s) => `• ${s.name}: ${s.pct}%`).join("\n");
+    const txt =
+      `TP-Style Assessment Result — Amir Interview Podcast\n` +
+      `Name: ${state.candidate.name}\n` +
+      `Form: ${state.form.code}\n` +
+      `Level: ${r.cefr} (${r.total}/100) — ${r.verdictText}\n\n` +
+      `${lines}\n\n` +
+      `Try the assessment: ${PUBLIC_SIMULATOR_URL}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => showToast("Result copied.")).catch(() => showToast("Ready to screenshot."));
+    } else {
+      showToast("Ready to screenshot.");
+    }
+  });
+
+  $("btn-print-report").addEventListener("click", () => window.print());
+
+  checkBrowserCompatibility();
+  updateCompletedNote();
+})();
