@@ -1090,55 +1090,87 @@
       </div>
     `).join("");
 
-    // Section 4 Email Audit
-    const em = state.emailResult;
-    $("diag-email").innerHTML = em ? `
-      <div class="audit-row">
-        <div><b>Typing Speed:</b> <span style="color:${em.passedWpm ? "#6ee7b7" : "#fda4af"}; font-weight:800;">${em.wpm} WPM</span> (Target ${em.targetWpm}+ WPM) • ${em.wordCount} words • Score: <b>${em.score}%</b></div>
-        <div class="heard-line">Speed ${em.breakdown.speed}% • Structure ${em.breakdown.structure}% • Content ${em.breakdown.content}% • Grammar ${em.breakdown.grammar}%</div>
-        ${em.issues.length ? `<div style="color:#fde68a; margin-top:6px;">Notes: ${em.issues.map(escapeHtml).join(" | ")}</div>` : `<div style="color:#6ee7b7; margin-top:6px;">Clean structure, speed, and grammar.</div>`}
-        <div class="heard-line" style="margin-top:8px; white-space:pre-wrap;">${escapeHtml(em.emailText)}</div>
-      </div>
-    ` : "";
+    const vip = isVipUnlocked();
+    const auditGate = $("diag-locked-gate");
+    const auditWrap = $("diag-unlocked-wrap");
+    const auditBadge = $("res-audit-badge");
+    const printBtn = $("btn-print-report");
 
-    // Section 1 Conversation Audit
-    $("diag-conv").innerHTML = state.convResults.map((c, idx) => `
-      <div class="audit-row">
-        <div style="display:flex; justify-content:space-between; gap:8px;">
-          <span><b>Turn ${idx + 1} (${escapeHtml(c.speaker)}):</b> ${escapeHtml(c.turnText)}</span>
-          <span style="color:var(--gold); font-weight:800; white-space:nowrap;">${c.score}%</span>
+    if (!vip) {
+      const missedCloze = state.clozeResults.filter((x) => !x.missingHit || x.score < 90).length;
+      const convIssues = state.convResults.reduce((a, c) => a + (c.issues ? c.issues.length : 0), 0);
+      const openIssues = state.openResults.reduce((a, o) => a + (o.issues ? o.issues.length : 0), 0);
+      const emailIssues = state.emailResult && state.emailResult.issues ? state.emailResult.issues.length : 0;
+      const totalIssues = missedCloze + convIssues + openIssues + emailIssues;
+      if ($("diag-lock-headline")) {
+        $("diag-lock-headline").textContent = totalIssues > 0
+          ? `We Detected ${totalIssues} Exact Mistakes & Missed Items in Your Test`
+          : "Unlock Your Full Conversation, Cloze & Email Error Audit";
+      }
+      if (auditGate) auditGate.style.display = "block";
+      if (auditWrap) auditWrap.style.display = "none";
+      if (auditBadge) { auditBadge.textContent = "🔒 VIP ONLY"; auditBadge.style.color = "#fde68a"; }
+      if (printBtn) printBtn.textContent = "🔒 Save Full PDF (VIP)";
+      $("diag-email").innerHTML = "";
+      $("diag-conv").innerHTML = "";
+      $("diag-cloze").innerHTML = "";
+      $("diag-open").innerHTML = "";
+    } else {
+      if (auditGate) auditGate.style.display = "none";
+      if (auditWrap) auditWrap.style.display = "block";
+      if (auditBadge) { auditBadge.textContent = "✓ VIP UNLOCKED"; auditBadge.style.color = "#6ee7b7"; }
+      if (printBtn) printBtn.textContent = "🖨️ Print / Save PDF";
+
+      // Section 4 Email Audit
+      const em = state.emailResult;
+      $("diag-email").innerHTML = em ? `
+        <div class="audit-row">
+          <div><b>Typing Speed:</b> <span style="color:${em.passedWpm ? "#6ee7b7" : "#fda4af"}; font-weight:800;">${em.wpm} WPM</span> (Target ${em.targetWpm}+ WPM) • ${em.wordCount} words • Score: <b>${em.score}%</b></div>
+          <div class="heard-line">Speed ${em.breakdown.speed}% • Structure ${em.breakdown.structure}% • Content ${em.breakdown.content}% • Grammar ${em.breakdown.grammar}%</div>
+          ${em.issues.length ? `<div style="color:#fde68a; margin-top:6px;">Notes: ${em.issues.map(escapeHtml).join(" | ")}</div>` : `<div style="color:#6ee7b7; margin-top:6px;">Clean structure, speed, and grammar.</div>`}
+          <div class="heard-line" style="margin-top:8px; white-space:pre-wrap;">${escapeHtml(em.emailText)}</div>
         </div>
-        <div class="heard-line">Your reply: "${escapeHtml(c.transcript || "(none)")}"</div>
-        ${c.issues.length ? `<div style="color:#fde68a; margin-top:4px;">Notes: ${c.issues.map(escapeHtml).join(" | ")}</div>` : ""}
-      </div>
-    `).join("");
+      ` : "";
 
-    // Section 2 Cloze Repeat Audit
-    $("diag-cloze").innerHTML = state.clozeResults.map((item, idx) => {
-      const colored = item.wordReport.map((w) => {
-        const cls = (w.status === "matched" ? "w-ok" : w.status === "close" ? "w-close" : "w-miss") + (w.isBlank ? " w-blank" : "");
-        return `<span class="${cls}">${escapeHtml(w.word)}</span>`;
-      }).join(" ");
-      return `
+      // Section 1 Conversation Audit
+      $("diag-conv").innerHTML = state.convResults.map((c, idx) => `
         <div class="audit-row">
           <div style="display:flex; justify-content:space-between; gap:8px;">
-            <span><b>#${idx + 1}.</b> ${colored}</span>
-            <span style="color:var(--gold); font-weight:800; white-space:nowrap;">${item.score}%</span>
+            <span><b>Turn ${idx + 1} (${escapeHtml(c.speaker)}):</b> ${escapeHtml(c.turnText)}</span>
+            <span style="color:var(--gold); font-weight:800; white-space:nowrap;">${c.score}%</span>
           </div>
-          <div class="heard-line">Missing word: <b>${escapeHtml(item.missingWord)}</b> (${item.missingHit ? "Matched" : "Missed"}) • Captured: "${escapeHtml(item.rawTranscript || "(none)")}"</div>
+          <div class="heard-line">Your reply: "${escapeHtml(c.transcript || "(none)")}"</div>
+          ${c.issues.length ? `<div style="color:#fde68a; margin-top:4px;">Notes: ${c.issues.map(escapeHtml).join(" | ")}</div>` : ""}
         </div>
-      `;
-    }).join("");
+      `).join("");
 
-    // Section 3 Open Speaking Audit
-    $("diag-open").innerHTML = state.openResults.map((f) => `
-      <div class="audit-row">
-        <div><b>${escapeHtml(f.title)}</b> — <span style="color:var(--gold); font-weight:800;">${f.score}%</span> (${f.wordCount} words • ${f.wpm} WPM • ${f.durationSec}s)</div>
-        <div class="heard-line">Flow ${f.breakdown.flow}% • Clarity ${f.breakdown.clarity}% • Organization ${f.breakdown.organization}% • Vocab ${f.breakdown.vocabulary}% • Grammar ${f.breakdown.grammar}%</div>
-        ${f.issues.length ? `<div style="color:#fde68a; margin-top:4px;">Notes: ${f.issues.map(escapeHtml).join(" | ")}</div>` : ""}
-        <div class="heard-line" style="margin-top:6px;"><i>Captured:</i> "${escapeHtml(f.transcript || "(none)")}"</div>
-      </div>
-    `).join("");
+      // Section 2 Cloze Repeat Audit
+      $("diag-cloze").innerHTML = state.clozeResults.map((item, idx) => {
+        const colored = item.wordReport.map((w) => {
+          const cls = (w.status === "matched" ? "w-ok" : w.status === "close" ? "w-close" : "w-miss") + (w.isBlank ? " w-blank" : "");
+          return `<span class="${cls}">${escapeHtml(w.word)}</span>`;
+        }).join(" ");
+        return `
+          <div class="audit-row">
+            <div style="display:flex; justify-content:space-between; gap:8px;">
+              <span><b>#${idx + 1}.</b> ${colored}</span>
+              <span style="color:var(--gold); font-weight:800; white-space:nowrap;">${item.score}%</span>
+            </div>
+            <div class="heard-line">Missing word: <b>${escapeHtml(item.missingWord)}</b> (${item.missingHit ? "Matched" : "Missed"}) • Captured: "${escapeHtml(item.rawTranscript || "(none)")}"</div>
+          </div>
+        `;
+      }).join("");
+
+      // Section 3 Open Speaking Audit
+      $("diag-open").innerHTML = state.openResults.map((f) => `
+        <div class="audit-row">
+          <div><b>${escapeHtml(f.title)}</b> — <span style="color:var(--gold); font-weight:800;">${f.score}%</span> (${f.wordCount} words • ${f.wpm} WPM • ${f.durationSec}s)</div>
+          <div class="heard-line">Flow ${f.breakdown.flow}% • Clarity ${f.breakdown.clarity}% • Organization ${f.breakdown.organization}% • Vocab ${f.breakdown.vocabulary}% • Grammar ${f.breakdown.grammar}%</div>
+          ${f.issues.length ? `<div style="color:#fde68a; margin-top:4px;">Notes: ${f.issues.map(escapeHtml).join(" | ")}</div>` : ""}
+          <div class="heard-line" style="margin-top:6px;"><i>Captured:</i> "${escapeHtml(f.transcript || "(none)")}"</div>
+        </div>
+      `).join("");
+    }
 
     renderResultsUpsellCard();
     showScreen("screen-results");
@@ -1156,10 +1188,10 @@
     if (!vip) {
       box.className = "vip-upsell-card";
       box.innerHTML = `
-        <div class="eyebrow">NEXT STEP • 2 MORE EXAM VERSIONS REMAINING</div>
-        <h3>One Form Is Never Enough — You Don't Know Which Version You'll Get on Exam Day</h3>
-        <p>Real assessments rotate multiple versions with completely different live conversations, missing-word clips, speaking topics, and email tasks. Unlock <b>Form B</b> and <b>Form C</b> (50% OFF — 99 EGP or Group VIP Code) so you are prepared for any variation.</p>
-        <button type="button" class="btn btn-primary btn-lg" id="btn-upsell-unlock">🔓 Unlock Form B &amp; Form C (99 EGP / VIP Code) →</button>
+        <div class="eyebrow">VIP PACK • FULL ERROR AUDIT + 2 MORE EXAM VERSIONS</div>
+        <h3>See Every Mistake You Made + Unlock Form B &amp; Form C Before Exam Day</h3>
+        <p>Unlock your exact Missing-Word answers, 30+ WPM email grammar notes, conversation audit, PDF download, plus <b>Form B</b> and <b>Form C</b> across both TP HelloAI &amp; Concentrix (<b>99 EGP • 50% OFF</b>).</p>
+        <button type="button" class="btn btn-gold-cta btn-lg" id="btn-upsell-unlock" style="white-space:normal;">🔓 Unlock Full Audit + Forms B &amp; C (99 EGP / VIP Code) →</button>
       `;
       $("btn-upsell-unlock").addEventListener("click", () => openVipModal("buy"));
       if (nextBtn) nextBtn.textContent = "🔒 Unlock Form B & Form C (99 EGP / Code)";
@@ -1279,7 +1311,9 @@
       weakestSkill: `${weakest.name} (${weakest.pct}%)`,
       focusWarnings: 0,
       pasteAttempts: state.emailResult ? (state.emailResult.pasteAttempts || 0) : 0,
-      writingIssues: allIssues,
+      writingIssues: isVipUnlocked()
+        ? allIssues
+        : ["Unlock the All-Access VIP Pack (99 EGP) to view your exact Missing-Word answers, 30+ WPM email error notes, conversation audit, downloadable PDF, and Forms B & C."],
       roadmap: state.finalReport.summaryEn,
       w1Text: state.emailResult ? state.emailResult.emailText : "",
       w2Text: state.openResults.map((o) => o.transcript).join(" | "),
@@ -1399,17 +1433,21 @@
     $("btn-review-enter-code").addEventListener("click", () => setVipModalTab("code"));
   }
 
+  if ($("btn-unlock-audit-cta")) {
+    $("btn-unlock-audit-cta").addEventListener("click", () => openVipModal("buy"));
+  }
+
   $("btn-vip-modal-submit").addEventListener("click", () => {
     const inp = $("vip-modal-input");
     const err = $("vip-modal-error");
     const status = tryUnlockVipCode(inp ? inp.value : "");
     if (status === "ok") {
       closeVipModal();
-      showToast("VIP Unlocked! Forms A, B & C are now open.");
-      if (state.finalReport) launchNextForm();
+      showToast("VIP Unlocked! Full error audit, correct answers, PDF & Forms B & C are now open!");
+      if (state.finalReport) renderResultsScreen();
     } else if (err) {
       err.textContent = status === "expired"
-        ? "This limited-time group code expired at 12:00 AM. Switch to 'Unlock for 99 EGP' to get permanent VIP access!"
+        ? "This limited-time group code expired at 12:00 AM. Switch to 'Pay 99 EGP' to get permanent VIP access!"
         : "Invalid VIP Access Code. Please check your code or contact 01158169323.";
       err.style.display = "block";
     }
@@ -1435,7 +1473,14 @@
     }
   });
 
-  $("btn-print-report").addEventListener("click", () => window.print());
+  $("btn-print-report").addEventListener("click", () => {
+    if (!isVipUnlocked()) {
+      showToast("Unlock VIP Access to download your full diagnostic PDF report!");
+      openVipModal("buy");
+      return;
+    }
+    window.print();
+  });
 
   checkBrowserCompatibility();
   updateVipUi();

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TP HelloAI English &amp; Typing Simulator | Amir Interview Podcast</title>
-  <link rel="stylesheet" href="styles.css?v=20261214v9" />
+  <link rel="stylesheet" href="styles.css?v=20261214v10" />
 </head>
 <body>
   <div class="app-shell">
@@ -192,28 +192,75 @@
         <button type="button" class="btn btn-secondary" id="btn-print-report">🖨️ Print / Save PDF</button>
       </div>
 
-      <div class="card-panel" style="margin-top:18px;">
-        <h3 style="margin-top:0;">Detailed Review</h3>
+      <div class="card-panel" id="res-detailed-panel" style="margin-top:18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+          <h3 style="margin:0;">Detailed Error Audit &amp; Correct Answers</h3>
+          <span id="res-audit-badge" class="pill" style="font-size:0.74rem; padding:4px 10px;">VIP FULL AUDIT</span>
+        </div>
 
-        <details class="diag-group" open>
-          <summary>Section 4: Email Writing &amp; Typing Speed (WPM)</summary>
-          <div id="diag-email" class="diag-body"></div>
-        </details>
+        <div id="diag-locked-gate" class="diag-lock-wrap" style="display:none;">
+          <div class="diag-blur-preview" aria-hidden="true">
+            <div class="audit-row">
+              <div><b>Email Writing &amp; Typing Speed Audit</b> — 28 WPM • Grammar &amp; Structure Notes</div>
+              <div class="heard-line">Speed 84% • Structure 72% • Content 78% • Grammar 65% • Missing closing &amp; pronoun fix...</div>
+            </div>
+            <div class="audit-row">
+              <div><b>Turn 1 (Customer):</b> "My internet has been disconnecting since yesterday..." — 72%</div>
+              <div class="heard-line">Your reply: "I sorry for this problem, I will check..." • Notes: Add empathy + action...</div>
+            </div>
+            <div class="audit-row">
+              <div><b>#2. Missing-Word Cloze Audit</b> — <span class="w-ok">We</span> <span class="w-ok">will</span> <span class="w-miss w-blank">refund</span> <span class="w-ok">your</span> <span class="w-ok">account</span></div>
+              <div class="heard-line">Missing word: refund (Missed) • Captured: "We will return your account..."</div>
+            </div>
+            <div class="audit-row">
+              <div><b>Open Speaking — Topic 1 &amp; Topic 2 Diagnostic Notes</b></div>
+              <div class="heard-line">Flow 76% • Clarity 74% • Organization 70% • Grammar 66% • Detected recurring slips...</div>
+            </div>
+          </div>
 
-        <details class="diag-group">
-          <summary>Section 1: Interactive Conversation Turns</summary>
-          <div id="diag-conv" class="diag-body"></div>
-        </details>
+          <div class="diag-lock-overlay">
+            <div class="diag-lock-card">
+              <div class="price-badge">🔒 VIP DIAGNOSTIC REPORT LOCKED</div>
+              <h3 id="diag-lock-headline" style="margin:6px 0 8px; font-size:1.18rem; color:#fff;">
+                Unlock Your Exact Mistakes &amp; Missing-Word Answers
+              </h3>
+              <p class="muted" style="margin:0 0 12px; font-size:0.86rem; line-height:1.55;">
+                Your CEFR level and section scores above are 100% free. Unlock the <b>All-Access VIP Pack (99 EGP — 50% OFF)</b> to reveal every mistake you made before your real TP HelloAI exam:
+              </p>
+              <div class="lock-perks-mini">
+                <div>✓ Every missed <b>Missing-Word (Beep)</b> sentence + exact correct word</div>
+                <div>✓ Full <b>30+ WPM Email</b> grammar, structure &amp; spelling notes</div>
+                <div>✓ Turn-by-turn <b>Live Conversation &amp; Open Speaking</b> audit + <b>PDF Report</b></div>
+                <div>✓ Unlocks <b>Form B &amp; Form C</b> on both TP HelloAI &amp; Concentrix (Lifetime)</div>
+              </div>
+              <button type="button" class="btn btn-gold-cta btn-lg" id="btn-unlock-audit-cta" style="width:100%; margin-top:14px; white-space:normal;">
+                🔓 Unlock My Mistakes + Answers + Forms B &amp; C (99 EGP / Code) →
+              </button>
+            </div>
+          </div>
+        </div>
 
-        <details class="diag-group">
-          <summary>Section 2: Missing-Word Audio Cloze &amp; Repeat</summary>
-          <div id="diag-cloze" class="diag-body"></div>
-        </details>
+        <div id="diag-unlocked-wrap">
+          <details class="diag-group" open>
+            <summary>Section 4: Email Writing &amp; Typing Speed (WPM)</summary>
+            <div id="diag-email" class="diag-body"></div>
+          </details>
 
-        <details class="diag-group">
-          <summary>Section 3: Open Speaking Topics</summary>
-          <div id="diag-open" class="diag-body"></div>
-        </details>
+          <details class="diag-group">
+            <summary>Section 1: Interactive Conversation Turns</summary>
+            <div id="diag-conv" class="diag-body"></div>
+          </details>
+
+          <details class="diag-group">
+            <summary>Section 2: Missing-Word Audio Cloze &amp; Repeat</summary>
+            <div id="diag-cloze" class="diag-body"></div>
+          </details>
+
+          <details class="diag-group">
+            <summary>Section 3: Open Speaking Topics</summary>
+            <div id="diag-open" class="diag-body"></div>
+          </details>
+        </div>
       </div>
     </section>
   </div>
@@ -342,6 +389,6 @@
 
   <script src="data.js?v=20261213v3"></script>
   <script src="tp-grader.js?v=20261213v3"></script>
-  <script src="app.js?v=20261214v8"></script>
+  <script src="app.js?v=20261214v10"></script>
 </body>
 </html>
