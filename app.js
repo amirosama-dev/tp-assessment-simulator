@@ -1201,31 +1201,125 @@
     `).join("");
 
     const vip = isVipUnlocked();
+    const freeSampleBox = $("diag-free-sample");
     const auditGate = $("diag-locked-gate");
     const auditWrap = $("diag-unlocked-wrap");
     const auditBadge = $("res-audit-badge");
     const printBtn = $("btn-print-report");
 
     if (!vip) {
-      const missedCloze = state.clozeResults.filter((x) => !x.missingHit || x.score < 90).length;
-      const convIssues = state.convResults.reduce((a, c) => a + (c.issues ? c.issues.length : 0), 0);
-      const openIssues = state.openResults.reduce((a, o) => a + (o.issues ? o.issues.length : 0), 0);
-      const emailIssues = state.emailResult && state.emailResult.issues ? state.emailResult.issues.length : 0;
-      const totalIssues = missedCloze + convIssues + openIssues + emailIssues;
+      const missedClozeItems = state.clozeResults.filter((x) => !x.missingHit || x.score < 90);
+      const convWithIssues = state.convResults.filter((c) => c.issues && c.issues.length > 0);
+      const openWithIssues = state.openResults.filter((o) => o.issues && o.issues.length > 0);
+      const emailIssuesList = state.emailResult && state.emailResult.issues ? state.emailResult.issues : [];
+      const totalIssues =
+        missedClozeItems.length +
+        convWithIssues.reduce((a, c) => a + c.issues.length, 0) +
+        openWithIssues.reduce((a, o) => a + o.issues.length, 0) +
+        emailIssuesList.length;
+
+      // Build 1 Free Sample Mistake Teaser ("Try Before You Unlock") — real error + exact fix!
+      let sampleSec = "";
+      let sampleBodyHtml = "";
+      if (missedClozeItems.length > 0) {
+        const sortedCloze = missedClozeItems.slice().sort((a, b) => {
+          if (a.missingHit !== b.missingHit) return a.missingHit ? 1 : -1;
+          return a.score - b.score;
+        });
+        const item = sortedCloze[0];
+        const colored = (item.wordReport || []).map((w) => {
+          const cls = (w.status === "matched" ? "w-ok" : w.status === "close" ? "w-close" : "w-miss") + (w.isBlank ? " w-blank" : "");
+          return `<span class="${cls}">${escapeHtml(w.word)}</span>`;
+        }).join(" ");
+        sampleSec = `Missing-Word Cloze • ${item.score}%`;
+        sampleBodyHtml = `
+          <div class="sample-prompt">${colored || escapeHtml(item.fullText || "")}</div>
+          <div class="sample-row-wrong"><b>❌ What You Said:</b> "${escapeHtml(item.rawTranscript || "(no clear speech captured)")}"</div>
+          <div class="sample-row-right"><b>✅ Exact Missing Word:</b> <b>${escapeHtml(item.missingWord || "")}</b> — "${escapeHtml(item.fullText || "")}"</div>
+        `;
+      } else if (emailIssuesList.length > 0 && state.emailResult) {
+        const em = state.emailResult;
+        sampleSec = `Timed Email • ${em.wpm} WPM`;
+        sampleBodyHtml = `
+          <div class="sample-prompt">Email Writing &amp; Typing Speed Audit (${em.wordCount} words • Target ${em.targetWpm}+ WPM)</div>
+          <div class="sample-row-wrong"><b>❌ Detected Mistake:</b> ${escapeHtml(emailIssuesList[0])}</div>
+          <div class="sample-row-right"><b>✅ Exact Fix for TP HelloAI:</b> Hit 30+ WPM with 65–110 words, a clear apology, exact action step, zero typos, and "Best regards," closing.</div>
+        `;
+      } else if (convWithIssues.length > 0) {
+        const c = convWithIssues[0];
+        sampleSec = `Live Conversation • ${c.score}%`;
+        sampleBodyHtml = `
+          <div class="sample-prompt">${escapeHtml(c.speaker)}: "${escapeHtml(c.turnText)}"</div>
+          <div class="sample-row-wrong"><b>❌ Your Reply &amp; Issue:</b> "${escapeHtml(c.transcript || "(none)")}" — ${escapeHtml(c.issues[0])}</div>
+          <div class="sample-row-right"><b>✅ How to Fix It:</b> Acknowledge the customer naturally, address their exact issue, and confirm the clear next step.</div>
+        `;
+      } else if (openWithIssues.length > 0) {
+        const o = openWithIssues[0];
+        sampleSec = `Open Speaking • ${o.score}%`;
+        sampleBodyHtml = `
+          <div class="sample-prompt">${escapeHtml(o.title)} (${o.wordCount} words • ${o.wpm} WPM)</div>
+          <div class="sample-row-wrong"><b>❌ Detected Issue:</b> ${escapeHtml(o.issues[0])}</div>
+          <div class="sample-row-right"><b>✅ How to Fix It:</b> Speak for 60–90s smoothly with clear structure, steady pacing, and consistent tense.</div>
+        `;
+      }
+
+      if (freeSampleBox) {
+        if (totalIssues > 0 && sampleBodyHtml) {
+          const badgeText = totalIssues > 1
+            ? `🎁 FREE SAMPLE • 1 OF ${totalIssues} MISTAKES UNLOCKED`
+            : "🎁 FREE SAMPLE • 1 MISTAKE UNLOCKED";
+          const hookTitle = totalIssues > 1
+            ? `⚠️ This is just <b>1 of ${totalIssues} mistakes</b> that lowered your score!`
+            : `⚠️ That was <b>1 mistake</b> on Form A — and 2 unseen exam forms are still locked!`;
+          const ctaText = totalIssues > 1
+            ? `🔓 Unlock All ${totalIssues} Mistakes + All 3 Forms (TP & CNX) — 99 EGP →`
+            : "🔓 Unlock Full Audit + All 3 Forms (TP & CNX) — 99 EGP →";
+          freeSampleBox.innerHTML = `
+            <div class="free-sample-top">
+              <span class="free-sample-badge">${badgeText}</span>
+              <span class="free-sample-sec">${escapeHtml(sampleSec)}</span>
+            </div>
+            <div class="free-sample-body">${sampleBodyHtml}</div>
+            <div class="free-sample-hook">
+              <div class="free-sample-hook-title">${hookTitle}</div>
+              <div class="free-sample-hook-sub">
+                Unlock your complete error breakdown + <b>all 3 Official Forms for both TP HelloAI &amp; Concentrix</b> — <b>99 EGP only</b> (50% OFF).
+              </div>
+              <button type="button" class="btn btn-gold-cta btn-lg" id="btn-sample-unlock-cta" style="width:100%; white-space:normal;">
+                ${ctaText}
+              </button>
+            </div>
+          `;
+          freeSampleBox.style.display = "block";
+          const sBtn = $("btn-sample-unlock-cta");
+          if (sBtn) sBtn.addEventListener("click", () => openVipModal("buy"));
+        } else {
+          freeSampleBox.style.display = "none";
+          freeSampleBox.innerHTML = "";
+        }
+      }
+
       if ($("diag-lock-headline")) {
-        $("diag-lock-headline").textContent = totalIssues > 0
-          ? `We Detected ${totalIssues} Exact Mistakes & Missed Items in Your Test`
-          : "Unlock Your Full Conversation, Cloze & Email Error Audit";
+        if (totalIssues > 1) {
+          const remainingErrs = totalIssues - 1;
+          $("diag-lock-headline").textContent =
+            `${remainingErrs} More Mistake${remainingErrs === 1 ? "" : "s"} & Your Full Error Audit Are Locked`;
+        } else if (totalIssues === 1) {
+          $("diag-lock-headline").textContent = "Unlock Your Full Conversation, Cloze & Email Audit + Forms B & C";
+        } else {
+          $("diag-lock-headline").textContent = "Unlock Your Full Conversation, Cloze & Email Error Audit";
+        }
       }
       if (auditGate) auditGate.style.display = "block";
       if (auditWrap) auditWrap.style.display = "none";
-      if (auditBadge) { auditBadge.textContent = "🔒 VIP ONLY"; auditBadge.style.color = "#fde68a"; }
+      if (auditBadge) { auditBadge.textContent = totalIssues > 0 ? `🎁 1/${totalIssues} FREE • 🔒 VIP` : "🔒 VIP ONLY"; auditBadge.style.color = "#fde68a"; }
       if (printBtn) printBtn.textContent = "🔒 Save Full PDF (VIP)";
       $("diag-email").innerHTML = "";
       $("diag-conv").innerHTML = "";
       $("diag-cloze").innerHTML = "";
       $("diag-open").innerHTML = "";
     } else {
+      if (freeSampleBox) { freeSampleBox.style.display = "none"; freeSampleBox.innerHTML = ""; }
       if (auditGate) auditGate.style.display = "none";
       if (auditWrap) auditWrap.style.display = "block";
       if (auditBadge) { auditBadge.textContent = "✓ VIP UNLOCKED"; auditBadge.style.color = "#6ee7b7"; }
