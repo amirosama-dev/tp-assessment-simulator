@@ -490,7 +490,7 @@
     const email = $("cand-email").value.trim();
     const phone = $("cand-phone").value.trim();
     if (!name || name.length < 2) { showToast("Please enter your full name."); return; }
-    if (!email || !email.includes("@") || !email.includes(".")) { showToast("Please enter a valid email address."); return; }
+    if (email && (!email.includes("@") || !email.includes("."))) { showToast("Please enter a valid email address."); return; }
     if (!phone || phone.replace(/\D/g, "").length < 8) { showToast("Please enter a valid phone number."); return; }
     const vipInput = $("vip-code-input");
     if (!isVipUnlocked() && vipInput && vipInput.value.trim()) {
@@ -1526,7 +1526,9 @@
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(payload),
       });
-      el.textContent = `Report saved and emailed to ${state.candidate.email}.`;
+      el.textContent = state.candidate.email
+        ? `Report saved and emailed to ${state.candidate.email}.`
+        : "Report saved! Use Print / Save PDF to keep a copy.";
     } catch (_) {
       el.textContent = "Use Print / Save PDF to keep a copy of your score report.";
     }
